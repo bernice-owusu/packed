@@ -30,6 +30,7 @@ export const CartDrawer: React.FC = () => {
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [guestEmail, setGuestEmail] = useState('');
+  const [guestLocation, setGuestLocation] = useState('');
   const [customGiftNote, setCustomGiftNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<'MTN MoMo' | 'Telecel Cash' | 'AT Money' | 'Card (Paystack)'>('MTN MoMo');
   const [momoNumber, setMomoNumber] = useState('');
@@ -58,8 +59,8 @@ export const CartDrawer: React.FC = () => {
 
   const handlePlaceOrder = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!guestName || !guestPhone) {
-      addToast('Please complete your name and phone number', 'warning');
+    if (!guestName || !guestPhone || !guestLocation) {
+      addToast('Please complete your name, phone number and location', 'warning');
       return;
     }
 
@@ -80,8 +81,8 @@ export const CartDrawer: React.FC = () => {
           customerName: guestName,
           customerPhone: guestPhone,
           customerEmail: guestEmail,
-          deliveryRegion: 'To be confirmed',
-          deliveryAddress: 'To be confirmed',
+          deliveryRegion: '',
+          deliveryAddress: guestLocation,
           deliveryType: 'Scheduled',
           preferredDeliveryDate: '',
           preferredDeliveryTime: '',
@@ -190,8 +191,8 @@ export const CartDrawer: React.FC = () => {
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-gray-500 font-medium">Delivery:</span>
-                <span className="font-bold text-[#1E0B36]">{createdOrder.deliveryRegion}</span>
+                <span className="text-gray-500 font-medium">Delivery Location:</span>
+                <span className="font-bold text-[#1E0B36] text-right">{createdOrder.deliveryAddress || createdOrder.deliveryRegion}</span>
               </div>
               <div className="flex justify-between border-t border-purple-200/60 pt-2 font-bold text-sm">
                 <span>Total Paid:</span>
@@ -279,6 +280,18 @@ export const CartDrawer: React.FC = () => {
                     placeholder="you@gmail.com"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 mb-1">Delivery Location / Address *</label>
+                <input
+                  type="text"
+                  required
+                  value={guestLocation}
+                  onChange={e => setGuestLocation(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-gray-200 focus:outline-none focus:border-[#581C87] text-xs"
+                  placeholder="e.g. East Legon, Accra - near A&C Mall"
+                />
               </div>
             </div>
 

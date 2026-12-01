@@ -121,8 +121,11 @@ export const ElectronicReceiptModal: React.FC = () => {
               </div>
             )}
             {activeReceiptOrder.deliveryAddress && activeReceiptOrder.deliveryAddress !== 'To be confirmed' && (
-              <div className="pt-1 text-gray-600">
-                Address: <span className="font-medium text-gray-800">{activeReceiptOrder.deliveryAddress}</span>
+              <div className="pt-1 text-gray-600 flex items-start gap-1">
+                <MapPin className="w-3.5 h-3.5 text-[#581C87] shrink-0 mt-0.5" />
+                <span>
+                  Delivery Location: <span className="font-medium text-gray-800">{activeReceiptOrder.deliveryAddress}</span>
+                </span>
               </div>
             )}
             {activeOrderScheduledSlot(activeReceiptOrder) && (
