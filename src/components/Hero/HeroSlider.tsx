@@ -24,6 +24,13 @@ export const HeroSlider: React.FC<{ onNavigateShop?: () => void }> = ({ onNaviga
     }
   }, [currentSlide, heroSlides.length]);
 
+  // When a new slide is added (e.g. at the top) or the lead slide changes,
+  // jump back to the first slide so the latest content is visible immediately.
+  const firstSlideId = heroSlides[0]?.id;
+  useEffect(() => {
+    setCurrentSlide(0);
+  }, [heroSlides.length, firstSlideId]);
+
   const nextSlide = () => {
     if (heroSlides.length === 0) return;
     setCurrentSlide(prev => (prev + 1) % heroSlides.length);

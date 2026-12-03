@@ -1,16 +1,20 @@
-import React from 'react';
-import { ArrowRight } from 'lucide-react';
-import { useApp } from '../../context/AppContext';
+import React from "react";
+import { ArrowRight } from "lucide-react";
+import { useApp } from "../../context/AppContext";
 
 export const DualBanners: React.FC = () => {
   const { setSelectedCategory, addToast, siteContent } = useApp();
   const banners = siteContent.c4Banners;
 
   const handleBannerClick = (index: number) => {
-    const category = index === 0 ? 'Perfumes & Fragrances' : 'Shea Butter & Cosmetics';
+    const category =
+      index === 0 ? "Perfumes & Fragrances" : "Shea Butter & Cosmetics";
     setSelectedCategory(category);
-    document.getElementById('featured-products-section')?.scrollIntoView({ behavior: 'smooth' });
+    document
+      .getElementById("featured-products-section")
+      ?.scrollIntoView({ behavior: "smooth" });
     addToast(`Filtered by ${category}`);
+    4;
   };
 
   return (

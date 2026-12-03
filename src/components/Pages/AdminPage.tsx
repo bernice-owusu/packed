@@ -3423,7 +3423,7 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
                         };
                         setDraftContent(prev => ({
                           ...prev,
-                          heroSlides: [...prev.heroSlides, newSlide]
+                          heroSlides: [newSlide, ...prev.heroSlides]
                         }));
                       }}
                       className="px-3 py-1.5 bg-purple-50 hover:bg-purple-100 text-[#581C87] border border-purple-200 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"

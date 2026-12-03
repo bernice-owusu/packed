@@ -83,6 +83,13 @@ export const isSupabaseConfigured = (): boolean => {
 
 export type CloudTable = 'orders' | 'products' | 'categories' | 'coupons' | 'media' | 'site_content';
 
+// Older Supabase projects may not have the dedicated site_content table yet.
+// Keep the editable storefront content in a reserved media row so CMS changes
+// still sync across devices without requiring a manual database migration.
+const SITE_CONTENT_FALLBACK_ID = '__site_content__';
+const SITE_CONTENT_FALLBACK_CATEGORY = 'System';
+const SITE_CONTENT_FALLBACK_URL = 'site-content';
+
 // =========================================================================
 // GENERIC HELPERS
 // =========================================================================
@@ -485,7 +492,9 @@ const mediaToRow = (item: MediaItem) => ({
 export const fetchMediaFromCloud = async (): Promise<MediaItem[] | null> => {
   const rows = await fetchRows('media');
   if (!rows) return null;
-  return rows.map(rowToMediaItem);
+  return rows
+    .filter(row => row.id !== SITE_CONTENT_FALLBACK_ID)
+    .map(rowToMediaItem);
 };
 
 export const saveMediaToCloud = (item: MediaItem): Promise<boolean> =>
@@ -503,22 +512,55 @@ export const seedMediaToCloud = (items: MediaItem[]): Promise<boolean> =>
 
 export const fetchSiteContentFromCloud = async (): Promise<SiteContent | null> => {
   const rows = await fetchRows('site_content');
-  if (!rows || rows.length === 0) return null;
+  if (rows && rows.length > 0) {
+    const mainRow = rows.find((row: any) => row.id === 'main') || rows[0];
+    if (mainRow?.data) {
+      return normalizeSiteContent(mainRow.data);
+    }
+  }
 
-  const mainRow = rows.find((row: any) => row.id === 'main') || rows[0];
-  if (!mainRow?.data) return null;
+  // Fallback for projects where the site_content table has not been created.
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
 
-  return normalizeSiteContent(mainRow.data);
+  try {
+    const { data, error } = await supabase
+      .from('media')
+      .select('title')
+      .eq('id', SITE_CONTENT_FALLBACK_ID)
+      .maybeSingle();
+
+    if (error || !data?.title) return null;
+    return normalizeSiteContent(JSON.parse(data.title));
+  } catch (err) {
+    console.warn('Failed to fetch fallback site content from Supabase:', err);
+    return null;
+  }
 };
 
-export const saveSiteContentToCloud = (content: SiteContent): Promise<boolean> =>
-  upsertRows('site_content', [
+export const saveSiteContentToCloud = async (content: SiteContent): Promise<boolean> => {
+  const saved = await upsertRows('site_content', [
     {
       id: 'main',
       data: content,
       updated_at: new Date().toISOString(),
     },
   ]);
+  if (saved) return true;
+
+  // Persist through the media table when the dedicated table is unavailable.
+  return upsertRows('media', [
+    {
+      id: SITE_CONTENT_FALLBACK_ID,
+      url: SITE_CONTENT_FALLBACK_URL,
+      title: JSON.stringify(content),
+      category: SITE_CONTENT_FALLBACK_CATEGORY,
+      uploaded_at: new Date().toISOString(),
+      is_custom: true,
+      size: 'System',
+    },
+  ]);
+};
 
 // =========================================================================
 // FULL STORE SEED (used after a JSON backup restore)

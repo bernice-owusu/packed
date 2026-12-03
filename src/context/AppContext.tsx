@@ -426,6 +426,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fetchMediaFromCloud().then(cloud => {
             if (!cancelled && cloud) setMediaItems(cloud);
           });
+          // Site content may be stored in a reserved media row on databases
+          // that do not have the dedicated site_content table yet.
+          fetchSiteContentFromCloud().then(content => {
+            if (!cancelled && content) setSiteContent(content);
+          });
         })
       );
 
