@@ -30,6 +30,7 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  ChevronLeft,
   AlertTriangle,
   Layers,
   Grid,
@@ -451,6 +452,8 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [productStockFilter, setProductStockFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'flash_deals'>('all');
   const [productViewMode, setProductViewMode] = useState<'grid' | 'table'>('grid');
   const [openActionMenuId, setOpenActionMenuId] = useState<number | null>(null);
+  const [productTablePage, setProductTablePage] = useState(1);
+  const PRODUCTS_PER_PAGE = 20;
 
   // Product modal (Add or Edit)
   const [isProductModalOpen, setIsProductModalOpen] = useState(false);
@@ -598,6 +601,22 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       return matchesSearch && matchesCategory && matchesStock;
     });
   }, [productList, productSearch, productCategoryFilter, productStockFilter]);
+
+  const productTotalPages = Math.max(1, Math.ceil(filteredProducts.length / PRODUCTS_PER_PAGE));
+  const paginatedProducts = useMemo(() => {
+    const start = (productTablePage - 1) * PRODUCTS_PER_PAGE;
+    return filteredProducts.slice(start, start + PRODUCTS_PER_PAGE);
+  }, [filteredProducts, productTablePage]);
+
+  useEffect(() => {
+    setProductTablePage(1);
+  }, [productSearch, productCategoryFilter, productStockFilter]);
+
+  useEffect(() => {
+    if (productTablePage > productTotalPages) {
+      setProductTablePage(productTotalPages);
+    }
+  }, [productTablePage, productTotalPages]);
 
   // Filtered media items
   const filteredMedia = useMemo(() => {
@@ -2058,7 +2077,7 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredProducts.map(prod => {
+                        {paginatedProducts.map(prod => {
                           const stock = prod.stockCount ?? 20;
                           return (
                             <tr key={prod.id} className="hover:bg-purple-50/20 transition-colors">
@@ -2199,6 +2218,64 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Pagination Controls */}
+                  {filteredProducts.length > 0 && (
+                    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-3.5 py-3 border-t border-slate-200 bg-slate-50/70">
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        Showing {Math.min((productTablePage - 1) * PRODUCTS_PER_PAGE + 1, filteredProducts.length)}–
+                        {Math.min(productTablePage * PRODUCTS_PER_PAGE, filteredProducts.length)} of {filteredProducts.length} products
+                      </span>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setProductTablePage(p => Math.max(1, p - 1))}
+                          disabled={productTablePage <= 1}
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          title="Previous page"
+                          aria-label="Previous page"
+                        >
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+
+                        {Array.from({ length: productTotalPages }, (_, i) => i + 1)
+                          .filter(page =>
+                            page === 1 ||
+                            page === productTotalPages ||
+                            Math.abs(page - productTablePage) <= 1
+                          )
+                          .map((page, idx, arr) => (
+                            <React.Fragment key={page}>
+                              {idx > 0 && arr[idx - 1] !== page - 1 && (
+                                <span className="px-1 text-slate-400 text-[11px]">…</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setProductTablePage(page)}
+                                className={`min-w-7 h-7 px-2 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${productTablePage === page
+                                  ? 'bg-[#581C87] text-white shadow-xs'
+                                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                                  }`}
+                              >
+                                {page}
+                              </button>
+                            </React.Fragment>
+                          ))}
+
+                        <button
+                          type="button"
+                          onClick={() => setProductTablePage(p => Math.min(productTotalPages, p + 1))}
+                          disabled={productTablePage >= productTotalPages}
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                          title="Next page"
+                          aria-label="Next page"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
