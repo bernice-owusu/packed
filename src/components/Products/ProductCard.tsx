@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, ShoppingBag, MessageCircle } from 'lucide-react';
+import { Eye, ShoppingBag } from 'lucide-react';
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 
@@ -109,16 +109,6 @@ export const ProductCard: React.FC<{
           >
             <Eye className="w-4 h-4" />
           </button>
-          <a
-            href={`https://wa.me/233244149464?text=Hello%20Packed%20by%20Dolyn,%20I%20am%20interested%20in%20${encodeURIComponent(product.title)}`}
-            target="_blank"
-            rel="noreferrer"
-            className="w-8 h-8 rounded-full bg-white/95 text-emerald-600 hover:bg-emerald-50 flex items-center justify-center shadow-md transition-all cursor-pointer border border-gray-100 active:scale-95"
-            title="Inquire on WhatsApp"
-            aria-label="WhatsApp Inquiry"
-          >
-            <MessageCircle className="w-4 h-4" />
-          </a>
         </div>
 
         {/* Product Image */}

@@ -974,7 +974,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateSiteContent = (patch: Partial<SiteContent>) => {
     const next: SiteContent = { ...siteContent, ...patch };
     setSiteContent(next);
-    localStorage.setItem('dolyn_site_content', JSON.stringify(next));
+    try {
+      localStorage.setItem('dolyn_site_content', JSON.stringify(next));
+    } catch (err) {
+      console.warn('Local site content cache save skipped (storage quota exceeded):', err);
+    }
     if (isSupabaseConfigured()) {
       saveSiteContentToCloud(next).catch(err => {
         console.warn('Cloud site content save error:', err);

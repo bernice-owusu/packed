@@ -289,10 +289,16 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
   const handleSaveDraftContent = () => {
     setIsSavingContent(true);
-    updateSiteContent(draftContent);
-    setTimeout(() => {
-      setIsSavingContent(false);
-    }, 350);
+    try {
+      updateSiteContent(draftContent);
+    } catch (err) {
+      console.error('Failed to save site content:', err);
+      addToast('Failed to save content. Please try again.', 'warning');
+    } finally {
+      setTimeout(() => {
+        setIsSavingContent(false);
+      }, 350);
+    }
   };
 
   const handleResetDraftContent = () => {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, ShoppingBag, Plus, Minus, Check, ShieldCheck, Truck, MessageCircle } from 'lucide-react';
+import { X, ShoppingBag, Plus, Minus, Check, ShieldCheck, Truck } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
 export const QuickViewModal: React.FC = () => {
@@ -228,15 +228,6 @@ export const QuickViewModal: React.FC = () => {
                   <span>{quickViewProduct.isPreOrder ? 'Pre-Order Now' : 'Add to Cart'}</span>
                 </button>
 
-                <a
-                  href={`https://wa.me/233244149464?text=Hello%20Packed%20by%20Dolyn,%20I%20have%20questions%20about%20${encodeURIComponent(quickViewProduct.title)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-all cursor-pointer"
-                  title="Ask on WhatsApp"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                </a>
               </div>
             </div>
           </div>
