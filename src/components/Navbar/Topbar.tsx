@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Copy, Check, MessageCircle } from "lucide-react";
+import React from "react";
+import { MessageCircle } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 
 const InstagramIcon = ({ className = "" }: { className?: string }) => (
@@ -61,16 +61,8 @@ const TikTokIcon = ({ className = "" }: { className?: string }) => (
 export const Topbar: React.FC<{
   onNavigatePage?: (page: string) => void;
 }> = ({ onNavigatePage }) => {
-  const { addToast, siteContent } = useApp();
+  const { siteContent } = useApp();
   const contact = siteContent.contact;
-  const [copied, setCopied] = useState(false);
-
-  const copyCode = () => {
-    navigator.clipboard?.writeText("DOLYN10");
-    setCopied(true);
-    addToast("Coupon code DOLYN10 copied to clipboard!", "success");
-    setTimeout(() => setCopied(false), 2000);
-  };
 
   return (
     <div className="bg-[#059669] text-white text-[11px] sm:text-xs border-b border-white/10 relative z-40 select-none">
@@ -87,25 +79,6 @@ export const Topbar: React.FC<{
             <span className="hidden sm:inline-block">WhatsApp:</span>
             <span className="font-medium">{contact.phone}</span>
           </a>
-        </div>
-
-        {/* Center: Promo code */}
-        <div className="flex items-center justify-center gap-1 w-full sm:w-auto order-none sm:order-none shrink-0">
-          <span className="text-white/95 text-[10px] sm:text-[10px]">
-            10% Off Your Purchase! Use Code:{" "}
-          </span>
-          <button
-            onClick={copyCode}
-            title="Click to copy code"
-            className="inline-flex items-center space-x-1 font-bold text-white bg-[#047857] hover:bg-[#065F46] px-2 py-0.5 rounded transition-colors cursor-pointer border border-emerald-400/30"
-          >
-            <span className="font-bold text-[10px] sm:text-xs">DOLYN10</span>
-            {copied ? (
-              <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-emerald-300" />
-            ) : (
-              <Copy className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-white/70" />
-            )}
-          </button>
         </div>
 
         {/* Right: Socials & Owner Portal link */}
