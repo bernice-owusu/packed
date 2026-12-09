@@ -8,10 +8,10 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     define: {
       'process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY': JSON.stringify(
-        process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || 'pk_live_60d89b07b32902dcabf51dfc064aa4af9db102a3'
+        process.env.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY || ''
       ),
       'process.env.VITE_PAYSTACK_PUBLIC_KEY': JSON.stringify(
-        process.env.VITE_PAYSTACK_PUBLIC_KEY || 'pk_live_60d89b07b32902dcabf51dfc064aa4af9db102a3'
+        process.env.VITE_PAYSTACK_PUBLIC_KEY || ''
       ),
     },
     resolve: {

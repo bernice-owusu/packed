@@ -3,6 +3,21 @@
 -- Run this in your Supabase Project Dashboard -> SQL Editor -> Run
 -- Safe to run multiple times (idempotent).
 -- =========================================================================
+--
+-- SECURITY MODEL
+-- ---------------
+-- * The storefront uses the public anon key and may only READ the catalog
+--   (products, categories, coupons, media, site content) and INSERT a
+--   *pending* order as an offline fallback.
+-- * All management writes require a signed-in Supabase Auth user
+--   (role = authenticated). Create ONE owner account in
+--   Authentication -> Users and DISABLE public sign-ups
+--   (Authentication -> Providers -> Email -> "Allow new users to sign up" OFF).
+-- * Paid orders are created server-side by /api/place-order using the
+--   service-role key AFTER the Paystack payment is verified. The anon role can
+--   never write an order with payment_status = 'Paid'.
+-- * Customer orders are only readable by authenticated (admin) users.
+-- =========================================================================
 
 -- 1. Orders Table
 CREATE TABLE IF NOT EXISTS public.orders (
@@ -20,7 +35,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
     payment_method TEXT NOT NULL,
     payment_ref TEXT,
     momo_number TEXT,
-    payment_status TEXT NOT NULL DEFAULT 'Paid',
+    payment_status TEXT NOT NULL DEFAULT 'Pending',
     items JSONB NOT NULL DEFAULT '[]'::jsonb,
     subtotal NUMERIC NOT NULL DEFAULT 0,
     discount NUMERIC NOT NULL DEFAULT 0,
@@ -29,6 +44,10 @@ CREATE TABLE IF NOT EXISTS public.orders (
     custom_notes TEXT,
     tracking_number TEXT NOT NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS orders_payment_ref_unique
+    ON public.orders (payment_ref)
+    WHERE payment_ref IS NOT NULL;
 
 -- 2. Products Table
 CREATE TABLE IF NOT EXISTS public.products (
@@ -53,7 +72,12 @@ CREATE TABLE IF NOT EXISTS public.products (
     customization_options TEXT[] DEFAULT '{}',
     is_drug_or_healthcare BOOLEAN DEFAULT FALSE,
     dosage_or_usage TEXT,
-    ingredients TEXT
+    ingredients TEXT,
+    is_flash_sale BOOLEAN DEFAULT FALSE,
+    flash_sale_start_date TEXT,
+    flash_sale_start_time TEXT,
+    flash_sale_end_date TEXT,
+    flash_sale_end_time TEXT
 );
 
 -- Add any newer product columns to databases created before this update
@@ -62,6 +86,11 @@ ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_customizable BOOLEAN DEF
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS customization_options TEXT[] DEFAULT '{}';
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_drug_or_healthcare BOOLEAN DEFAULT FALSE;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS dosage_or_usage TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_flash_sale BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS flash_sale_start_date TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS flash_sale_start_time TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS flash_sale_end_date TEXT;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS flash_sale_end_time TEXT;
 
 -- 3. Categories Table
 CREATE TABLE IF NOT EXISTS public.categories (
@@ -111,47 +140,87 @@ ALTER TABLE public.coupons ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.media ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.site_content ENABLE ROW LEVEL SECURITY;
 
--- Orders: guest checkout inserts, public reads, admin status updates
+-- ---- Orders -----------------------------------------------------------------
+-- Remove the old, insecure wide-open policies.
 DROP POLICY IF EXISTS "Public insert orders" ON public.orders;
-CREATE POLICY "Public insert orders" ON public.orders
-    FOR INSERT WITH CHECK (true);
-
 DROP POLICY IF EXISTS "Public select orders" ON public.orders;
-CREATE POLICY "Public select orders" ON public.orders
-    FOR SELECT USING (true);
-
 DROP POLICY IF EXISTS "Public update orders" ON public.orders;
-CREATE POLICY "Public update orders" ON public.orders
-    FOR UPDATE USING (true);
 
--- Products
+-- Guests (anon) may only create a *pending* order with non-negative totals and status 'New' (offline fallback path).
+-- They can never create an order that claims to be Paid or Confirmed.
+DROP POLICY IF EXISTS "orders_insert_pending_only" ON public.orders;
+CREATE POLICY "orders_insert_pending_only" ON public.orders
+    FOR INSERT TO anon
+    WITH CHECK (
+        payment_status = 'Pending'
+        AND status = 'New'
+        AND total >= 0
+        AND subtotal >= 0
+        AND discount >= 0
+        AND delivery_fee >= 0
+    );
+
+-- Signed-in admins may insert orders directly (e.g. during backup restoration).
+DROP POLICY IF EXISTS "orders_insert_admin" ON public.orders;
+CREATE POLICY "orders_insert_admin" ON public.orders
+    FOR INSERT TO authenticated
+    WITH CHECK (true);
+
+-- Only signed-in admins can read, update or delete customer orders.
+DROP POLICY IF EXISTS "orders_select_admin" ON public.orders;
+CREATE POLICY "orders_select_admin" ON public.orders
+    FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "orders_update_admin" ON public.orders;
+CREATE POLICY "orders_update_admin" ON public.orders
+    FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "orders_delete_admin" ON public.orders;
+CREATE POLICY "orders_delete_admin" ON public.orders
+    FOR DELETE TO authenticated USING (true);
+
+-- ---- Catalog tables ---------------------------------------------------------
+-- Everyone may read the catalog; only admins may change it.
 DROP POLICY IF EXISTS "Public read products" ON public.products;
-CREATE POLICY "Public read products" ON public.products
-    FOR SELECT USING (true);
-
 DROP POLICY IF EXISTS "Public manage products" ON public.products;
-CREATE POLICY "Public manage products" ON public.products
-    FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "products_public_read" ON public.products;
+DROP POLICY IF EXISTS "products_admin_write" ON public.products;
+CREATE POLICY "products_public_read" ON public.products
+    FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "products_admin_write" ON public.products
+    FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
--- Categories
 DROP POLICY IF EXISTS "Public manage categories" ON public.categories;
-CREATE POLICY "Public manage categories" ON public.categories
-    FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "categories_public_read" ON public.categories;
+DROP POLICY IF EXISTS "categories_admin_write" ON public.categories;
+CREATE POLICY "categories_public_read" ON public.categories
+    FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "categories_admin_write" ON public.categories
+    FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
--- Coupons
 DROP POLICY IF EXISTS "Public manage coupons" ON public.coupons;
-CREATE POLICY "Public manage coupons" ON public.coupons
-    FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "coupons_public_read" ON public.coupons;
+DROP POLICY IF EXISTS "coupons_admin_write" ON public.coupons;
+CREATE POLICY "coupons_public_read" ON public.coupons
+    FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "coupons_admin_write" ON public.coupons
+    FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
--- Media library
 DROP POLICY IF EXISTS "Public manage media" ON public.media;
-CREATE POLICY "Public manage media" ON public.media
-    FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "media_public_read" ON public.media;
+DROP POLICY IF EXISTS "media_admin_write" ON public.media;
+CREATE POLICY "media_public_read" ON public.media
+    FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "media_admin_write" ON public.media
+    FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
--- Editable website content
 DROP POLICY IF EXISTS "Public manage site content" ON public.site_content;
-CREATE POLICY "Public manage site content" ON public.site_content
-    FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "site_content_public_read" ON public.site_content;
+DROP POLICY IF EXISTS "site_content_admin_write" ON public.site_content;
+CREATE POLICY "site_content_public_read" ON public.site_content
+    FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "site_content_admin_write" ON public.site_content
+    FOR ALL TO authenticated USING (true) WITH CHECK (true);
 
 -- =========================================================================
 -- 8. Enable Supabase Realtime for instant multi-device sync

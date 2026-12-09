@@ -40,9 +40,15 @@ export const getSupabaseConfig = (): SupabaseConfig => {
 };
 
 export const saveRuntimeSupabaseConfig = (url: string, anonKey: string) => {
+  const trimmedUrl = url.trim();
+  const parsed = new URL(trimmedUrl);
+  const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+    throw new Error('Supabase URL must use HTTPS.');
+  }
   localStorage.setItem(
     'dolyn_supabase_config',
-    JSON.stringify({ url: url.trim(), anonKey: anonKey.trim() })
+    JSON.stringify({ url: trimmedUrl.replace(/\/+$/, ''), anonKey: anonKey.trim() })
   );
   // Re-initialize client
   cachedClient = null;
@@ -66,7 +72,9 @@ export const getSupabaseClient = (): SupabaseClient | null => {
   try {
     cachedClient = createClient(url, anonKey, {
       auth: {
-        persistSession: false,
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
       },
     });
     return cachedClient;
@@ -79,6 +87,71 @@ export const getSupabaseClient = (): SupabaseClient | null => {
 export const isSupabaseConfigured = (): boolean => {
   const { url, anonKey } = getSupabaseConfig();
   return Boolean(url && anonKey && url.startsWith('http'));
+};
+
+// =========================================================================
+// ADMIN AUTHENTICATION (Supabase Auth email + password)
+// Management writes require an authenticated session; the anon role cannot
+// modify catalog data or read customer orders (see supabase/schema.sql RLS).
+// =========================================================================
+
+export const signInAdmin = async (
+  email: string,
+  password: string
+): Promise<{ success: boolean; error?: string }> => {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { success: false, error: 'Supabase is not configured. Add your project URL and anon key first.' };
+  }
+  try {
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) {
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Sign in failed. Please try again.' };
+  }
+};
+
+export const signOutAdmin = async (): Promise<void> => {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  try {
+    await supabase.auth.signOut();
+  } catch {
+    // Ignore sign-out failures — local session is cleared by Supabase on next load.
+  }
+};
+
+export const getAdminSession = async () => {
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session ?? null;
+  } catch {
+    return null;
+  }
+};
+
+export const getAdminAccessToken = async (): Promise<string | null> => {
+  const session = await getAdminSession();
+  return session?.access_token ?? null;
+};
+
+export const onAdminAuthChange = (
+  callback: (session: any | null) => void
+): (() => void) => {
+  const supabase = getSupabaseClient();
+  if (!supabase) return () => {};
+  const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+    callback(session);
+  });
+  return () => data.subscription.unsubscribe();
 };
 
 export type CloudTable = 'orders' | 'products' | 'categories' | 'coupons' | 'media' | 'site_content';
@@ -254,7 +327,10 @@ export const saveOrderToCloud = async (order: Order): Promise<boolean> => {
       tracking_number: order.trackingNumber,
     };
 
-    const { error } = await supabase.from('orders').upsert(payload, { onConflict: 'id' });
+    const session = await getAdminSession();
+    const { error } = session
+      ? await supabase.from('orders').upsert(payload, { onConflict: 'id' })
+      : await supabase.from('orders').insert(payload);
 
     if (error) {
       console.warn('Supabase saveOrder error:', error.message);
@@ -349,6 +425,11 @@ const rowToProduct = (row: any): Product => ({
   isDrugOrHealthcare: row.is_drug_or_healthcare ?? false,
   dosageOrUsage: row.dosage_or_usage || undefined,
   ingredients: row.ingredients || undefined,
+  isFlashSale: row.is_flash_sale ?? false,
+  flashSaleStartDate: row.flash_sale_start_date || undefined,
+  flashSaleStartTime: row.flash_sale_start_time || undefined,
+  flashSaleEndDate: row.flash_sale_end_date || undefined,
+  flashSaleEndTime: row.flash_sale_end_time || undefined,
 });
 
 const productToRow = (product: Product) => ({
@@ -374,6 +455,11 @@ const productToRow = (product: Product) => ({
   is_drug_or_healthcare: product.isDrugOrHealthcare ?? false,
   dosage_or_usage: product.dosageOrUsage ?? null,
   ingredients: product.ingredients ?? null,
+  is_flash_sale: product.isFlashSale ?? false,
+  flash_sale_start_date: product.flashSaleStartDate ?? null,
+  flash_sale_start_time: product.flashSaleStartTime ?? null,
+  flash_sale_end_date: product.flashSaleEndDate ?? null,
+  flash_sale_end_time: product.flashSaleEndTime ?? null,
 });
 
 export const fetchProductsFromCloud = async (): Promise<Product[] | null> => {
@@ -599,11 +685,11 @@ export const testSupabaseConnection = async (url: string, key: string): Promise<
 
   try {
     const client = createClient(url.trim(), key.trim(), { auth: { persistSession: false } });
-    const { error } = await client.from('orders').select('id').limit(1);
+    const { error } = await client.from('products').select('id').limit(1);
 
     if (error && error.code !== 'PGRST116') {
       // If table doesn't exist yet, we still know credentials are valid
-      if (error.message.includes('relation "public.orders" does not exist')) {
+      if (error.message.includes('relation "public.products" does not exist')) {
         return {
           success: true,
           message: 'Connected to Supabase! (Note: Run schema.sql in Supabase SQL Editor to create tables).',

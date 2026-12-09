@@ -77,7 +77,12 @@ import {
 import {
   getSupabaseConfig,
   testSupabaseConnection,
-  isSupabaseConfigured
+  isSupabaseConfigured,
+  signInAdmin,
+  signOutAdmin,
+  getAdminSession,
+  getAdminAccessToken,
+  onAdminAuthChange
 } from '../../services/supabase';
 import { div } from 'motion/react-client';
 
@@ -113,24 +118,45 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   } = useApp();
 
   // ==========================================
-  // 0. SECURITY & PIN AUTHENTICATION STATE
+  // 0. SECURITY & AUTHENTICATION STATE
   // ==========================================
   const [adminPin, setAdminPin] = useState<string>(() => {
-    return localStorage.getItem('dolyn_admin_pin') || '1494';
+    return localStorage.getItem('dolyn_admin_pin') || '';
   });
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    const sessionAuth = sessionStorage.getItem('dolyn_admin_auth');
-    const localAuth = localStorage.getItem('dolyn_admin_auth');
-    return sessionAuth === 'true' || localAuth === 'true';
+    return sessionStorage.getItem('dolyn_admin_auth') === 'true';
   });
 
   const [enteredPin, setEnteredPin] = useState('');
   const [pinError, setPinError] = useState(false);
-  const [rememberDevice, setRememberDevice] = useState(false);
   const [isChangingPin, setIsChangingPin] = useState(false);
   const [newPinInput, setNewPinInput] = useState('');
   const pinInputRef = useRef<HTMLInputElement>(null);
+
+  // Cloud admin authentication (Supabase Auth) — required for management writes
+  const [cloudAuthReady, setCloudAuthReady] = useState<boolean>(() => !isSupabaseConfigured());
+  const [cloudAuthed, setCloudAuthed] = useState<boolean>(false);
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [cloudAuthError, setCloudAuthError] = useState('');
+  const [isCloudSigningIn, setIsCloudSigningIn] = useState(false);
+
+  const handleCloudSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCloudAuthError('');
+    setIsCloudSigningIn(true);
+    const result = await signInAdmin(adminEmailInput, adminPasswordInput);
+    setIsCloudSigningIn(false);
+    if (!result.success) {
+      setCloudAuthError(result.error || 'Sign in failed.');
+      return;
+    }
+    setCloudAuthed(true);
+    setAdminPasswordInput('');
+    addToast('Admin account verified. Loading store data…', 'success');
+    refreshCloudData();
+  };
 
   // Supabase Cloud Database Configuration State
   const [supabaseUrlInput, setSupabaseUrlInput] = useState(() => getSupabaseConfig().url);
@@ -185,12 +211,21 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   };
 
   const verifyPin = (pinToTest: string) => {
-    if (pinToTest === adminPin) {
+    if (!adminPin && /^\d{4}$/.test(pinToTest)) {
+      // First-time local PIN setup when Supabase Auth is not configured
+      setAdminPin(pinToTest);
+      localStorage.setItem('dolyn_admin_pin', pinToTest);
       setIsAuthenticated(true);
       sessionStorage.setItem('dolyn_admin_auth', 'true');
-      if (rememberDevice) {
-        localStorage.setItem('dolyn_admin_auth', 'true');
-      }
+      setEnteredPin('');
+      setPinError(false);
+      addToast('Local 4-digit PIN created and session unlocked.', 'success');
+      return;
+    }
+
+    if (adminPin && pinToTest === adminPin) {
+      setIsAuthenticated(true);
+      sessionStorage.setItem('dolyn_admin_auth', 'true');
       setEnteredPin('');
       setPinError(false);
       addToast('Welcome Gwendolyn! Management session unlocked.', 'success');
@@ -248,13 +283,44 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAuthenticated, adminPin, rememberDevice]);
+  }, [isAuthenticated, adminPin]);
+
+  // Keep the Supabase Auth session in sync with the admin UI.
+  useEffect(() => {
+    if (!isSupabaseConfigured()) {
+      setCloudAuthed(true);
+      setCloudAuthReady(true);
+      return;
+    }
+
+    let active = true;
+    getAdminSession().then(session => {
+      if (!active) return;
+      setCloudAuthed(Boolean(session));
+      setCloudAuthReady(true);
+    });
+
+    const unsubscribe = onAdminAuthChange(session => {
+      if (!active) return;
+      setCloudAuthed(Boolean(session));
+      setCloudAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   const handleLockPortal = () => {
     setIsAuthenticated(false);
     sessionStorage.removeItem('dolyn_admin_auth');
     localStorage.removeItem('dolyn_admin_auth');
     setEnteredPin('');
+    if (isSupabaseConfigured()) {
+      void signOutAdmin();
+      setCloudAuthed(false);
+    }
     addToast('Management session locked.', 'info');
   };
 
@@ -1018,9 +1084,15 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
     setIsGeneratingAi(true);
     setAiReport('');
     try {
+      const accessToken = await getAdminAccessToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (accessToken) {
+        headers['Authorization'] = `Bearer ${accessToken}`;
+      }
+
       const response = await fetch('/api/ai-report', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           orders,
           products: productList,
@@ -1029,7 +1101,8 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
       });
 
       if (!response.ok) {
-        throw new Error('Failed to generate report');
+        const errBody = await response.json().catch(() => null);
+        throw new Error(errBody?.error || 'Failed to generate report');
       }
 
       const data = await response.json();
@@ -1047,9 +1120,119 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
   };
 
   // =========================================================================
-  // RENDER: FINTECH SECURITY PIN LOCK SCREEN (IF NOT AUTHENTICATED)
+  // CLOUD ADMIN SIGN-IN (Supabase Auth) — primary gate when Supabase is configured
   // =========================================================================
-  if (!isAuthenticated) {
+  if (isSupabaseConfigured() && !cloudAuthed) {
+    if (!cloudAuthReady) {
+      return (
+        <div className="min-h-screen bg-[#0C0418] text-white flex items-center justify-center">
+          <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin" />
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-[#0C0418] text-white flex flex-col font-['Rubik',sans-serif] relative overflow-hidden">
+        <div className="absolute -top-32 -left-32 w-96 h-96 bg-purple-700/25 rounded-full blur-[130px] pointer-events-none" />
+        <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-amber-500/15 rounded-full blur-[140px] pointer-events-none" />
+
+        <header className="p-6 flex items-center justify-between text-xs text-slate-400 relative z-10 max-w-5xl mx-auto w-full">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="font-bold tracking-wider text-slate-300 uppercase text-[10.5px]">
+              Packed by Dolyn Enterprise Portal
+            </span>
+          </div>
+          <button
+            onClick={onExit}
+            className="flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer text-slate-300 font-semibold"
+          >
+            <span>Exit to Storefront</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4 relative z-10">
+          <form
+            onSubmit={handleCloudSignIn}
+            className="w-full max-w-sm bg-white/5 border border-white/10 rounded-3xl p-7 sm:p-8 space-y-5 shadow-2xl backdrop-blur"
+          >
+            <div className="space-y-1 text-center">
+              <div className="mx-auto w-12 h-12 rounded-2xl bg-purple-600/30 border border-purple-400/30 flex items-center justify-center">
+                <Lock className="w-6 h-6 text-purple-200" />
+              </div>
+              <h1 className="text-lg font-black tracking-tight pt-2">Secure Admin Sign-In</h1>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Sign in with the owner Supabase account to manage the store. Customer orders and
+                catalog edits are protected by database-level security.
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Email</label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="username"
+                  value={adminEmailInput}
+                  onChange={e => setAdminEmailInput(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-slate-900/70 border border-white/10 focus:outline-none focus:border-purple-400 text-sm text-white"
+                  placeholder="owner@packedbydolyn.com"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={adminPasswordInput}
+                  onChange={e => setAdminPasswordInput(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-slate-900/70 border border-white/10 focus:outline-none focus:border-purple-400 text-sm text-white"
+                  placeholder="••••••••"
+                />
+              </div>
+            </div>
+
+            {cloudAuthError && (
+              <p className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+                {cloudAuthError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isCloudSigningIn}
+              className="w-full py-3 bg-gradient-to-r from-purple-600 to-purple-800 hover:from-purple-500 hover:to-purple-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-60"
+            >
+              {isCloudSigningIn ? (
+                <>
+                  <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  <span>Verifying…</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="w-4 h-4 text-emerald-300" />
+                  <span>Unlock Admin Dashboard</span>
+                </>
+              )}
+            </button>
+
+            <p className="text-[10px] text-center text-slate-500">
+              No account yet? Create the owner user in Supabase → Authentication → Users, then
+              disable public sign-ups.
+            </p>
+          </form>
+        </main>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // RENDER: LOCAL PIN LOCK SCREEN (ONLY WHEN SUPABASE IS NOT CONFIGURED)
+  // =========================================================================
+  if (!isSupabaseConfigured() && !isAuthenticated) {
     return (
       <div className="min-h-screen bg-[#0C0418] text-white flex flex-col justify-between font-['Rubik',sans-serif] relative overflow-hidden select-none">
         {/* Ambient atmospheric glows */}
@@ -1111,10 +1294,14 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
 
             <div>
               <span className="text-[10px] font-extrabold uppercase tracking-widest text-amber-300/90 bg-amber-400/10 px-3 py-1 rounded-full border border-amber-400/20">
-                Managing Director Clearance
+                {adminPin ? 'Local Offline Lock' : 'Create Local 4-Digit PIN'}
               </span>
               <p className="text-xs text-slate-400 mt-2">
-                Authorized Executive: <strong className="text-slate-200">Gwendolyn Barnie Boahen</strong>
+                {adminPin ? (
+                  <>Authorized Executive: <strong className="text-slate-200">Gwendolyn Barnie Boahen</strong></>
+                ) : (
+                  'Enter any 4 digits to set your local PIN (configure Supabase Auth for production).'
+                )}
               </p>
             </div>
 
@@ -1176,30 +1363,16 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
               </button>
             </div>
 
-            {/* Device Memory Toggle */}
-            <div className="flex items-center justify-center gap-2 pt-1 text-xs text-slate-400">
-              <input
-                type="checkbox"
-                id="rememberDevice"
-                checked={rememberDevice}
-                onChange={e => setRememberDevice(e.target.checked)}
-                className="w-4 h-4 rounded text-amber-500 bg-slate-800 border-slate-700 cursor-pointer accent-amber-500"
-              />
-              <label htmlFor="rememberDevice" className="cursor-pointer select-none text-[11px] hover:text-slate-200">
-                Stay signed in on this private device
-              </label>
-            </div>
-
             <div className="pt-3 border-t border-white/5 flex items-center justify-between text-[11px] text-slate-500">
               <span>Security Hub: <strong>Accra, Ghana</strong></span>
-              <span>PIN: <strong>••••</strong></span>
+              <span>Session: <strong>Tab-Only</strong></span>
             </div>
           </div>
         </main>
 
         {/* Footer info */}
         <footer className="p-4 text-center text-[11px] text-slate-600 relative z-10">
-          Packed by Dolyn E-Commerce Management Platform • Secured with 256-bit Client Enclave
+          Packed by Dolyn E-Commerce Management Platform • Local Mode
         </footer>
       </div>
     );
@@ -1280,10 +1453,11 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
 
             <button
               onClick={handleLockPortal}
-              className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all cursor-pointer"
-              title="Lock Admin Session"
+              className="px-2.5 py-2 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 text-xs font-medium border border-transparent hover:border-rose-200"
+              title="Sign Out & Lock Admin Session"
             >
-              <Lock className="w-4 h-4" />
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
             </button>
 
             {/* Profile Pill */}

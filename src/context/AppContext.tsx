@@ -7,6 +7,8 @@ import {
   isSupabaseConfigured,
   saveRuntimeSupabaseConfig,
   clearRuntimeSupabaseConfig,
+  getAdminSession,
+  onAdminAuthChange,
   fetchOrdersFromCloud,
   saveOrderToCloud,
   updateOrderStatusInCloud,
@@ -102,6 +104,18 @@ interface AppContextType {
   // Orders & Admin Management
   orders: Order[];
   createOrder: (orderData: Omit<Order, 'id' | 'createdAt' | 'trackingNumber'>) => Order;
+  submitPaidOrder: (input: {
+    paymentRef: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail: string;
+    deliveryAddress: string;
+    customNotes?: string;
+    paymentMethod: string;
+    momoNumber?: string;
+    items: CartItem[];
+    couponCode?: string | null;
+  }) => Promise<Order>;
   updateOrderStatus: (orderId: string, status: Order['status']) => void;
 
   // Media & Picture Library
@@ -223,8 +237,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // Orders state (persisted)
+  // Orders state (only cached locally when Supabase cloud mode is off)
   const [orders, setOrders] = useState<Order[]>(() => {
+    if (isSupabaseConfigured()) return [];
     try {
       const saved = localStorage.getItem('dolyn_orders');
       const parsed: Order[] = saved ? JSON.parse(saved) : initialOrders;
@@ -308,27 +323,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIsCloudSyncActive(true);
     let cancelled = false;
     const unsubscribers: Array<() => void> = [];
+    let unsubOrders: (() => void) | null = null;
+
+    const startOrdersSync = () => {
+      if (cancelled || unsubOrders) return;
+      unsubOrders = subscribeToCloudOrders(incomingOrder => {
+        if (LEGACY_DUMMY_ORDER_IDS.has(incomingOrder.id)) return;
+        setOrders(prev => {
+          const index = prev.findIndex(o => o.id === incomingOrder.id);
+          let updated: Order[];
+          if (index >= 0) {
+            updated = [...prev];
+            updated[index] = incomingOrder;
+          } else {
+            updated = [incomingOrder, ...prev];
+            addToast(`🔔 Live Cloud Alert: New order #${incomingOrder.id} received!`, 'success');
+          }
+          return updated;
+        });
+      });
+    };
+
+    const stopOrdersSync = () => {
+      if (unsubOrders) {
+        unsubOrders();
+        unsubOrders = null;
+      }
+    };
 
     const hydrate = async () => {
-      // Orders: merge cloud + local so offline orders are never lost
-      const cloudOrders = await fetchOrdersFromCloud();
-      if (!cancelled && cloudOrders && cloudOrders.length > 0) {
-        const cleanedCloudOrders = stripLegacyDummyOrders(cloudOrders);
-        setOrders(prev => {
-          const existingIds = new Set(cleanedCloudOrders.map(o => o.id));
-          const uniqueLocal = prev.filter(o => !existingIds.has(o.id));
-          const merged = stripLegacyDummyOrders([...cleanedCloudOrders, ...uniqueLocal]);
-          localStorage.setItem('dolyn_orders', JSON.stringify(merged));
-          return merged;
-        });
+      const adminSession = await getAdminSession();
+
+      // Orders are admin-only under RLS; never pull or cache customer PII when signed out.
+      if (adminSession) {
+        const cloudOrders = await fetchOrdersFromCloud();
+        if (!cancelled && cloudOrders) {
+          setOrders(stripLegacyDummyOrders(cloudOrders));
+        }
+        startOrdersSync();
+      } else {
+        setOrders([]);
+        try {
+          localStorage.removeItem('dolyn_orders');
+        } catch { }
       }
 
-      // Products: cloud wins, seed local catalog if cloud is empty
+      // Products: cloud wins; only authenticated admins may seed an empty cloud table.
       const cloudProducts = await fetchProductsFromCloud();
       if (!cancelled && cloudProducts) {
         if (cloudProducts.length > 0) {
           setProductList(sortProductsLatestFirst(cloudProducts));
-        } else {
+        } else if (adminSession) {
           await seedProductsToCloud(productList);
         }
       }
@@ -338,7 +383,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cancelled && cloudCategories) {
         if (cloudCategories.length > 0) {
           setCategories(cloudCategories);
-        } else {
+        } else if (adminSession) {
           await seedCategoriesToCloud(categories);
         }
       }
@@ -348,7 +393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cancelled && cloudCoupons) {
         if (cloudCoupons.length > 0) {
           setCoupons(cloudCoupons);
-        } else {
+        } else if (adminSession) {
           await seedCouponsToCloud(coupons);
         }
       }
@@ -358,7 +403,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cancelled && cloudMedia) {
         if (cloudMedia.length > 0) {
           setMediaItems(cloudMedia);
-        } else {
+        } else if (adminSession) {
           await seedMediaToCloud(mediaItems);
         }
       }
@@ -368,7 +413,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cancelled) {
         if (cloudSiteContent) {
           setSiteContent(cloudSiteContent);
-        } else {
+        } else if (adminSession) {
           await saveSiteContentToCloud(siteContent);
         }
       }
@@ -377,23 +422,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const startRealtime = () => {
       if (cancelled) return;
 
-      // Incoming orders from other devices
       unsubscribers.push(
-        subscribeToCloudOrders(incomingOrder => {
-          if (LEGACY_DUMMY_ORDER_IDS.has(incomingOrder.id)) return;
-          setOrders(prev => {
-            const index = prev.findIndex(o => o.id === incomingOrder.id);
-            let updated: Order[];
-            if (index >= 0) {
-              updated = [...prev];
-              updated[index] = incomingOrder;
-            } else {
-              updated = [incomingOrder, ...prev];
-              addToast(`🔔 Live Cloud Alert: New order #${incomingOrder.id} received!`, 'success');
-            }
-            localStorage.setItem('dolyn_orders', JSON.stringify(updated));
-            return updated;
-          });
+        onAdminAuthChange(session => {
+          if (cancelled) return;
+          if (session) {
+            fetchOrdersFromCloud().then(cloudOrders => {
+              if (!cancelled && cloudOrders) {
+                setOrders(stripLegacyDummyOrders(cloudOrders));
+              }
+            });
+            startOrdersSync();
+          } else {
+            stopOrdersSync();
+            setOrders([]);
+            try {
+              localStorage.removeItem('dolyn_orders');
+            } catch { }
+          }
         })
       );
 
@@ -447,12 +492,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return () => {
       cancelled = true;
+      stopOrdersSync();
       unsubscribers.forEach(unsub => unsub());
     };
   }, [cloudSyncNonce]);
 
   const connectCloudDatabase = async (url: string, anonKey: string) => {
-    saveRuntimeSupabaseConfig(url, anonKey);
+    try {
+      saveRuntimeSupabaseConfig(url, anonKey);
+    } catch (err: any) {
+      addToast(err?.message || 'Invalid Supabase URL.', 'warning');
+      return;
+    }
     setIsCloudSyncActive(true);
     addToast('Supabase credentials saved! Connecting and syncing store data...', 'success');
     setCloudSyncNonce(n => n + 1);
@@ -473,8 +524,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     addToast('Syncing store data from Supabase Cloud Database...', 'info');
 
+    const adminSession = await getAdminSession();
     const [cloudOrders, cloudProducts, cloudCategories, cloudCoupons, cloudMedia, cloudSiteContent] = await Promise.all([
-      fetchOrdersFromCloud(),
+      adminSession ? fetchOrdersFromCloud() : Promise.resolve(null),
       fetchProductsFromCloud(),
       fetchCategoriesFromCloud(),
       fetchCouponsFromCloud(),
@@ -484,24 +536,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let collectionsSynced = 0;
 
-    // Orders: pull cloud orders when present, otherwise keep local orders intact
-    if (cloudOrders) {
+    // Orders: only pull for authenticated admins; never expose customer PII in anon sessions
+    if (adminSession && cloudOrders) {
       const cleanedCloudOrders = stripLegacyDummyOrders(cloudOrders);
-      if (cleanedCloudOrders.length > 0) {
-        setOrders(cleanedCloudOrders);
-        localStorage.setItem('dolyn_orders', JSON.stringify(cleanedCloudOrders));
-      } else if (cloudOrders.length > 0) {
-        setOrders([]);
-        localStorage.setItem('dolyn_orders', JSON.stringify([]));
-      }
+      setOrders(cleanedCloudOrders);
       collectionsSynced++;
     }
 
-    // Products: pull when present, otherwise seed the local catalog up to the cloud
+    // Products: pull when present, otherwise seed only if authenticated admin
     if (cloudProducts) {
       if (cloudProducts.length > 0) {
         setProductList(sortProductsLatestFirst(cloudProducts));
-      } else if (productList.length > 0) {
+      } else if (adminSession && productList.length > 0) {
         await seedProductsToCloud(productList);
       }
       collectionsSynced++;
@@ -511,7 +557,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (cloudCategories) {
       if (cloudCategories.length > 0) {
         setCategories(cloudCategories);
-      } else if (categories.length > 0) {
+      } else if (adminSession && categories.length > 0) {
         await seedCategoriesToCloud(categories);
       }
       collectionsSynced++;
@@ -521,7 +567,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (cloudCoupons) {
       if (cloudCoupons.length > 0) {
         setCoupons(cloudCoupons);
-      } else if (coupons.length > 0) {
+      } else if (adminSession && coupons.length > 0) {
         await seedCouponsToCloud(coupons);
       }
       collectionsSynced++;
@@ -531,7 +577,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (cloudMedia) {
       if (cloudMedia.length > 0) {
         setMediaItems(cloudMedia);
-      } else if (mediaItems.length > 0) {
+      } else if (adminSession && mediaItems.length > 0) {
         await seedMediaToCloud(mediaItems);
       }
       collectionsSynced++;
@@ -541,7 +587,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (cloudSiteContent) {
       setSiteContent(cloudSiteContent);
       collectionsSynced++;
-    } else {
+    } else if (adminSession) {
       await saveSiteContentToCloud(siteContent);
       collectionsSynced++;
     }
@@ -588,6 +634,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [cart]);
 
   useEffect(() => {
+    if (isSupabaseConfigured()) return;
     try {
       localStorage.setItem('dolyn_orders', JSON.stringify(orders));
     } catch { }
@@ -705,16 +752,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       setAppliedCoupon(cleaned);
       setDiscountPercent(existingCoupon.discountPercent);
-      const updatedCoupon: Coupon = {
-        ...existingCoupon,
-        usageCount: existingCoupon.usageCount + 1
-      };
-      setCoupons(prev => prev.map(c => (c.id === updatedCoupon.id ? updatedCoupon : c)));
-      if (isSupabaseConfigured()) {
-        saveCouponToCloud(updatedCoupon).catch(err => {
-          console.warn('Cloud coupon update error:', err);
-        });
-      }
+      // Coupon usageCount is incremented server-side inside /api/place-order once payment succeeds.
       addToast(`Promo code "${cleaned}" applied! ${existingCoupon.discountPercent}% discount activated.`, 'success');
       return true;
     }
@@ -759,11 +797,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const openQuickView = (product: Product) => setQuickViewProduct(product);
   const closeQuickView = () => setQuickViewProduct(null);
 
-  // Order creation for Guest Shoppers
+  // Order creation for Guest Shoppers (offline / pending fallback)
   const createOrder = (orderData: Omit<Order, 'id' | 'createdAt' | 'trackingNumber'>): Order => {
-    const randomNum = Math.floor(1000 + Math.random() * 9000);
-    const newId = `DOLYN-GH-${randomNum}`;
-    const newTracking = `TRK-GH-${randomNum}`;
+    const randBytes = new Uint8Array(4);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(randBytes);
+    } else {
+      for (let i = 0; i < randBytes.length; i++) randBytes[i] = Math.floor(Math.random() * 256);
+    }
+    const token = Array.from(randBytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    const newId = `DOLYN-GH-${token.slice(0, 4)}${Date.now().toString().slice(-4)}`;
+    const newTracking = `TRK-GH-${token.slice(4, 8)}${Date.now().toString().slice(-4)}`;
     const now = new Date();
     const formattedDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate()
@@ -789,6 +833,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     return newOrder;
+  };
+
+  // Secure order creation: the server verifies the Paystack payment and
+  // recomputes the total from the product database before persisting the order.
+  const submitPaidOrder: AppContextType['submitPaidOrder'] = async input => {
+    const payload = {
+      reference: input.paymentRef,
+      customerName: input.customerName,
+      customerPhone: input.customerPhone,
+      customerEmail: input.customerEmail,
+      deliveryAddress: input.deliveryAddress,
+      customNotes: input.customNotes,
+      paymentMethod: input.paymentMethod,
+      momoNumber: input.momoNumber,
+      couponCode: input.couponCode || undefined,
+      items: input.items.map(item => ({
+        id: item.product.id,
+        quantity: item.quantity,
+        selectedSize: item.selectedSize,
+        selectedVariety: item.selectedVariety,
+        customizationNote: item.customizationNote,
+      })),
+    };
+
+    const response = await fetch('/api/place-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data?.order) {
+      const err: any = new Error(data?.error || 'Could not finalize your order. Please try again.');
+      err.status = response.status;
+      throw err;
+    }
+
+    const order: Order = data.order;
+    setOrders(prev => [order, ...prev]);
+    clearCart();
+    setActiveReceiptOrder(order);
+    addToast(`Order ${order.id} confirmed and payment verified!`, 'success');
+    return order;
   };
 
   const updateOrderStatus = (orderId: string, status: Order['status']) => {
@@ -1076,6 +1163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSelectedCategory,
         orders,
         createOrder,
+        submitPaidOrder,
         updateOrderStatus,
         mediaItems,
         addMediaItem,

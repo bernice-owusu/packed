@@ -72,10 +72,24 @@ export const HeroSlider: React.FC<{ onNavigateShop?: () => void }> = ({ onNaviga
       return;
     }
     if (link.startsWith('#')) {
-      document.querySelector(link)?.scrollIntoView({ behavior: 'smooth' });
+      const targetId = link.slice(1).trim();
+      if (targetId) {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth' });
+      }
       return;
     }
-    window.location.href = link;
+    if (/^\/(?!\/)/.test(link)) {
+      window.location.assign(link);
+      return;
+    }
+    try {
+      const parsed = new URL(link);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        window.location.assign(parsed.toString());
+      }
+    } catch {
+      // Ignore unsafe/malformed links (e.g. javascript:, data:, //host)
+    }
   };
 
   if (heroSlides.length === 0) return null;
@@ -103,7 +117,7 @@ export const HeroSlider: React.FC<{ onNavigateShop?: () => void }> = ({ onNaviga
                 <div
                   className="absolute inset-0 bg-cover bg-center bg-no-repeat transition-transform duration-1000 scale-100"
                   style={{
-                    backgroundImage: `url(${slide.image})`
+                    backgroundImage: `url("${String(slide.image || '').replace(/["\\\n\r]/g, '')}")`
                   }}
                 />
 

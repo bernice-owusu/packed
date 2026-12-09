@@ -19,6 +19,7 @@ export const CartDrawer: React.FC = () => {
     removeCoupon,
     currencySymbol,
     createOrder,
+    submitPaidOrder,
     setActiveReceiptOrder,
     addToast
   } = useApp();
@@ -50,6 +51,87 @@ export const CartDrawer: React.FC = () => {
 
   const grandTotal = cartTotal;
 
+  const finalizeCheckout = async (paymentRef: string) => {
+    setIsProcessingPayment(false);
+
+    try {
+      const order = await submitPaidOrder({
+        paymentRef,
+        customerName: guestName,
+        customerPhone: guestPhone,
+        customerEmail: guestEmail,
+        deliveryAddress: guestLocation,
+        customNotes: customGiftNote,
+        paymentMethod: `${paymentMethod} (Paystack)`,
+        momoNumber: momoNumber || guestPhone,
+        items: [...cart],
+        couponCode: appliedCoupon,
+      });
+
+      setCreatedOrder(order);
+      confetti({ particleCount: 120, spread: 80, origin: { y: 0.6 } });
+      addToast(`Payment of ${currencySymbol} ${grandTotal.toFixed(2)} confirmed via Paystack!`, 'success');
+      setCheckoutStep('success');
+    } catch (err: any) {
+      const status = Number(err?.status) || 0;
+      // Reject authoritative payment/validation errors without creating an order or clearing the cart.
+      if (status >= 400 && status < 500) {
+        addToast(err?.message || 'Payment could not be verified. Please contact support.', 'warning');
+        return;
+      }
+
+      // Server order endpoint unavailable (e.g. 503 missing service-role key or offline).
+      // Still verify via /api/verify-paystack before recording a pending fallback order.
+      try {
+        const verifyResp = await fetch('/api/verify-paystack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reference: paymentRef }),
+        });
+        if (verifyResp.ok) {
+          const verifyData = await verifyResp.json().catch(() => null);
+          if (verifyData && verifyData.verified === false) {
+            addToast('Payment verification failed with Paystack. Order was not placed.', 'warning');
+            return;
+          }
+        }
+      } catch {
+        // Offline / network error: allow pending fallback below.
+      }
+
+      // Record a *pending* order for manual confirmation (guests can never mark it Paid).
+      const order = createOrder({
+        customerName: guestName,
+        customerPhone: guestPhone,
+        customerEmail: guestEmail,
+        deliveryRegion: '',
+        deliveryAddress: guestLocation,
+        deliveryType: 'Scheduled',
+        preferredDeliveryDate: '',
+        preferredDeliveryTime: '',
+        deliveryFee: 0,
+        paymentMethod: `${paymentMethod} (Paystack)`,
+        paymentRef,
+        momoNumber: momoNumber || guestPhone,
+        paymentStatus: 'Pending',
+        items: [...cart],
+        subtotal: cartTotal + discount,
+        discount,
+        total: grandTotal,
+        status: 'New',
+        customNotes: customGiftNote,
+      });
+
+      setCreatedOrder(order);
+      confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+      addToast(
+        err?.message || 'Payment received. Your order is pending verification.',
+        'warning'
+      );
+      setCheckoutStep('success');
+    }
+  };
+
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
     if (applyCoupon(couponInput)) {
@@ -75,40 +157,7 @@ export const CartDrawer: React.FC = () => {
       customerName: guestName,
       channels: paymentMethod === 'Card (Paystack)' ? ['card'] : ['mobile_money', 'card'],
       onSuccess: (paymentRef: string) => {
-        setIsProcessingPayment(false);
-
-        const order = createOrder({
-          customerName: guestName,
-          customerPhone: guestPhone,
-          customerEmail: guestEmail,
-          deliveryRegion: '',
-          deliveryAddress: guestLocation,
-          deliveryType: 'Scheduled',
-          preferredDeliveryDate: '',
-          preferredDeliveryTime: '',
-          deliveryFee: 0,
-          paymentMethod: `${paymentMethod} (Paystack Live)`,
-          paymentRef,
-          momoNumber: momoNumber || guestPhone,
-          paymentStatus: 'Paid',
-          items: [...cart],
-          subtotal: cartTotal + discount,
-          discount,
-          total: grandTotal,
-          status: 'Confirmed',
-          customNotes: customGiftNote
-        });
-
-        setCreatedOrder(order);
-
-        confetti({
-          particleCount: 120,
-          spread: 80,
-          origin: { y: 0.6 }
-        });
-
-        addToast(`Payment of GH₵ ${grandTotal.toFixed(2)} confirmed via Paystack!`, 'success');
-        setCheckoutStep('success');
+        void finalizeCheckout(paymentRef);
       },
       onCancel: () => {
         setIsProcessingPayment(false);
@@ -182,7 +231,7 @@ export const CartDrawer: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-500 font-medium">Payment Method:</span>
-                <span className="font-bold text-emerald-700">{createdOrder.paymentMethod} (Paid)</span>
+                <span className={`font-bold ${createdOrder.paymentStatus === 'Paid' ? 'text-emerald-700' : 'text-amber-600'}`}>{createdOrder.paymentMethod} ({createdOrder.paymentStatus})</span>
               </div>
               {createdOrder.paymentRef && (
                 <div className="flex justify-between items-center bg-white p-2 rounded-lg border border-purple-200">

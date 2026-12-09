@@ -10,12 +10,22 @@ export const compressAndReadImage = (
   quality = 0.85
 ): Promise<string> => {
   return new Promise((resolve, reject) => {
-    // SVGs do not need canvas rasterization
+    // Sanitize SVGs to prevent embedded scripts or event handlers before storing
     if (file.type === 'image/svg+xml') {
       const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as string);
+      reader.onload = () => {
+        const rawSvg = String(reader.result || '');
+        const cleanSvg = rawSvg
+          .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+          .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, '')
+          .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+          .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
+          .replace(/javascript\s*:/gi, 'blocked:');
+        const encoded = btoa(unescape(encodeURIComponent(cleanSvg)));
+        resolve(`data:image/svg+xml;base64,${encoded}`);
+      };
       reader.onerror = reject;
-      reader.readAsDataURL(file);
+      reader.readAsText(file);
       return;
     }
 

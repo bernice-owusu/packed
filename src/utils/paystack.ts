@@ -6,7 +6,7 @@
 export const PAYSTACK_PUBLIC_KEY =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_PAYSTACK_PUBLIC_KEY) ||
   (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY) ||
-  'pk_live_60d89b07b32902dcabf51dfc064aa4af9db102a3';
+  '';
 
 export interface PaystackCheckoutOptions {
   email: string;
@@ -55,6 +55,13 @@ export const loadPaystackInline = (): Promise<boolean> => {
  * Initiate live payment through Paystack Ghana modal
  */
 export const processPaystackPayment = async (options: PaystackCheckoutOptions) => {
+  if (!PAYSTACK_PUBLIC_KEY) {
+    options.onError?.(
+      new Error('Paystack public key is not configured. Set VITE_PAYSTACK_PUBLIC_KEY.')
+    );
+    return;
+  }
+
   await loadPaystackInline();
 
   const PaystackPop = (window as any).PaystackPop;

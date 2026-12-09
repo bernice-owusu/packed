@@ -1,6 +1,16 @@
 import { Order, Product, MediaItem, Coupon, Category } from '../types';
 
 /**
+ * Escapes a CSV cell and neutralizes spreadsheet formula injection (CWE-1236)
+ * by prefixing values starting with =, +, -, @, tab, or CR with an apostrophe.
+ */
+function csvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
+/**
  * Downloads a string content as a file in the browser.
  */
 function downloadFile(content: string, fileName: string, contentType: string) {
@@ -41,19 +51,19 @@ export function exportOrdersToCSV(orders: Order[]): void {
       .join('; ');
 
     return [
-      `"${order.id}"`,
-      `"${order.createdAt}"`,
-      `"${(order.customerName || '').replace(/"/g, '""')}"`,
-      `"${order.customerPhone || ''}"`,
-      `"${(order.deliveryRegion || '').replace(/"/g, '""')}"`,
-      `"${(order.deliveryAddress || '').replace(/"/g, '""')}"`,
-      `"${order.deliveryType}"`,
-      `"${order.paymentMethod}"`,
-      `"${order.paymentStatus}"`,
+      csvCell(order.id),
+      csvCell(order.createdAt),
+      csvCell(order.customerName),
+      csvCell(order.customerPhone),
+      csvCell(order.deliveryRegion),
+      csvCell(order.deliveryAddress),
+      csvCell(order.deliveryType),
+      csvCell(order.paymentMethod),
+      csvCell(order.paymentStatus),
       order.total.toFixed(2),
-      `"${order.status}"`,
-      `"${itemsSummary.replace(/"/g, '""')}"`,
-      `"${(order.customNotes || '').replace(/"/g, '""')}"`
+      csvCell(order.status),
+      csvCell(itemsSummary),
+      csvCell(order.customNotes)
     ].join(',');
   });
 
@@ -83,16 +93,16 @@ export function exportProductsToCSV(products: Product[]): void {
   const rows = products.map(p => {
     return [
       p.id,
-      `"${p.sku || `DOLYN-${p.id}`}"`,
-      `"${(p.title || '').replace(/"/g, '""')}"`,
-      `"${p.category}"`,
+      csvCell(p.sku || `DOLYN-${p.id}`),
+      csvCell(p.title),
+      csvCell(p.category),
       p.numericPrice ? p.numericPrice.toFixed(2) : p.price.replace(/[^\d.]/g, ''),
       p.originalPrice ? p.originalPrice.replace(/[^\d.]/g, '') : '',
       p.stockCount ?? 20,
       p.inStock ? 'Yes' : 'No',
       p.isPreOrder ? 'Yes' : 'No',
       p.isDrugOrHealthcare ? 'Yes' : 'No',
-      `"${(p.dosageOrUsage || '').replace(/"/g, '""')}"`
+      csvCell(p.dosageOrUsage)
     ].join(',');
   });
 
@@ -124,16 +134,34 @@ export function exportFullStoreBackup(data: {
   downloadFile(jsonString, `packed_by_dolyn_backup_${dateStr}.json`, 'application/json');
 }
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripUnsafeKeys(value: unknown, depth = 0): any {
+  if (depth > 20 || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => stripUnsafeKeys(item, depth + 1));
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (DANGEROUS_KEYS.has(k)) continue;
+    out[k] = stripUnsafeKeys(v, depth + 1);
+  }
+  return out;
+}
+
 /**
  * Validates and parses an uploaded JSON store backup file.
  */
 export function parseStoreBackupFile(file: File): Promise<any> {
   return new Promise((resolve, reject) => {
+    if (file.size > 20 * 1024 * 1024) {
+      reject(new Error('Backup file exceeds 20MB safety limit.'));
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = e => {
       try {
-        const parsed = JSON.parse(e.target?.result as string);
-        if (!parsed.data || !Array.isArray(parsed.data.products)) {
+        const parsed = stripUnsafeKeys(JSON.parse(e.target?.result as string));
+        if (!parsed || typeof parsed !== 'object' || !parsed.data || !Array.isArray(parsed.data.products)) {
           throw new Error('Invalid store backup format. Missing products data.');
         }
         resolve(parsed.data);
