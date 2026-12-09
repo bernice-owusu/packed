@@ -154,6 +154,52 @@ export const onAdminAuthChange = (
   return () => data.subscription.unsubscribe();
 };
 
+export const updateAdminPassword = async (
+  currentPassword: string,
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> => {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { success: false, error: 'Supabase is not configured.' };
+  }
+
+  if (newPassword.length < 8) {
+    return { success: false, error: 'New password must be at least 8 characters long.' };
+  }
+
+  if (currentPassword === newPassword) {
+    return { success: false, error: 'New password must be different from your current password.' };
+  }
+
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const email = sessionData.session?.user?.email;
+    if (!email) {
+      return { success: false, error: 'Your admin session has expired. Please sign in again.' };
+    }
+
+    // Re-authenticate with current password so an unattended tab cannot change credentials silently.
+    const { error: verifyError } = await supabase.auth.signInWithPassword({
+      email,
+      password: currentPassword,
+    });
+    if (verifyError) {
+      return { success: false, error: 'Current password is incorrect.' };
+    }
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+    if (updateError) {
+      return { success: false, error: updateError.message };
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Could not update password. Please try again.' };
+  }
+};
+
 export type CloudTable = 'orders' | 'products' | 'categories' | 'coupons' | 'media' | 'site_content';
 
 // Older Supabase projects may not have the dedicated site_content table yet.

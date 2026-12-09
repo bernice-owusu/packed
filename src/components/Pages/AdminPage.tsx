@@ -82,7 +82,8 @@ import {
   signOutAdmin,
   getAdminSession,
   getAdminAccessToken,
-  onAdminAuthChange
+  onAdminAuthChange,
+  updateAdminPassword
 } from '../../services/supabase';
 import { div } from 'motion/react-client';
 
@@ -137,10 +138,48 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   // Cloud admin authentication (Supabase Auth) — required for management writes
   const [cloudAuthReady, setCloudAuthReady] = useState<boolean>(() => !isSupabaseConfigured());
   const [cloudAuthed, setCloudAuthed] = useState<boolean>(false);
+  const [cloudAdminEmail, setCloudAdminEmail] = useState<string>('');
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
   const [cloudAuthError, setCloudAuthError] = useState('');
   const [isCloudSigningIn, setIsCloudSigningIn] = useState(false);
+
+  // Admin Password Change State
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const [currentPasswordInput, setCurrentPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [passwordChangeError, setPasswordChangeError] = useState('');
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+
+  const handleUpdateAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordChangeError('');
+
+    if (newPasswordInput.length < 8) {
+      setPasswordChangeError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setPasswordChangeError('New passwords do not match.');
+      return;
+    }
+
+    setIsUpdatingPassword(true);
+    const result = await updateAdminPassword(currentPasswordInput, newPasswordInput);
+    setIsUpdatingPassword(false);
+
+    if (!result.success) {
+      setPasswordChangeError(result.error || 'Failed to update password.');
+      return;
+    }
+
+    setCurrentPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
+    setIsChangingPassword(false);
+    addToast('Admin account password updated successfully!', 'success');
+  };
 
   const handleCloudSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -297,12 +336,14 @@ export const AdminPage: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     getAdminSession().then(session => {
       if (!active) return;
       setCloudAuthed(Boolean(session));
+      setCloudAdminEmail(session?.user?.email || '');
       setCloudAuthReady(true);
     });
 
     const unsubscribe = onAdminAuthChange(session => {
       if (!active) return;
       setCloudAuthed(Boolean(session));
+      setCloudAdminEmail(session?.user?.email || '');
       setCloudAuthReady(true);
     });
 
@@ -3301,46 +3342,137 @@ ${order.customNotes ? `*Special Note:* "${order.customNotes}"\n` : ''}
                 </p>
               </div>
 
-              {/* Section A: Security & Passcode */}
-              <div className="p-5 rounded-2xl border border-purple-200 bg-purple-50/50 space-y-3 text-xs">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <h4 className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-[#581C87]" />
-                      <span>Admin Security & Access PIN</span>
-                    </h4>
-                    <p className="text-slate-500 text-[11px]">
-                      Current 4-digit PIN is required to unlock this dashboard on new devices.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setIsChangingPin(!isChangingPin)}
-                    className="self-start sm:self-auto px-3.5 py-1.5 bg-[#581C87] hover:bg-[#4C1D95] text-white rounded-xl font-bold cursor-pointer transition-colors"
-                  >
-                    {isChangingPin ? 'Cancel' : 'Change Security PIN'}
-                  </button>
-                </div>
-
-                {isChangingPin && (
-                  <form onSubmit={handleSaveNewPin} className="pt-3 border-t border-purple-200/80 flex flex-wrap items-center gap-2">
-                    <input
-                      type="password"
-                      maxLength={4}
-                      required
-                      placeholder="Enter new 4-digit PIN"
-                      value={newPinInput}
-                      onChange={e => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                      className="p-2 bg-white rounded-xl border border-slate-300 w-full sm:w-44 font-black tracking-widest text-center text-sm"
-                    />
+              {/* Section A: Security & Account Credentials */}
+              {isSupabaseConfigured() ? (
+                <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <h4 className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                        <span>Admin Account Password</span>
+                      </h4>
+                      <p className="text-slate-500 text-xs">
+                        Signed in as <strong className="text-slate-700">{cloudAdminEmail || 'Admin Account'}</strong>. Re-enter your current password to update it.
+                      </p>
+                    </div>
                     <button
-                      type="submit"
-                      className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl cursor-pointer"
+                      type="button"
+                      onClick={() => {
+                        setIsChangingPassword(!isChangingPassword);
+                        setPasswordChangeError('');
+                      }}
+                      className="self-start sm:self-auto px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium cursor-pointer transition-colors"
                     >
-                      Save New PIN
+                      {isChangingPassword ? 'Cancel' : 'Change Password'}
                     </button>
-                  </form>
-                )}
-              </div>
+                  </div>
+
+                  {isChangingPassword && (
+                    <form onSubmit={handleUpdateAdminPassword} className="pt-3 border-t border-slate-200 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Current Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            autoComplete="current-password"
+                            placeholder="••••••••"
+                            value={currentPasswordInput}
+                            onChange={e => setCurrentPasswordInput(e.target.value)}
+                            className="w-full p-2.5 bg-white rounded-xl border border-slate-300 focus:outline-none focus:border-slate-900 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            New Password (min 8 chars)
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            autoComplete="new-password"
+                            placeholder="At least 8 characters"
+                            value={newPasswordInput}
+                            onChange={e => setNewPasswordInput(e.target.value)}
+                            className="w-full p-2.5 bg-white rounded-xl border border-slate-300 focus:outline-none focus:border-slate-900 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Confirm New Password
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            minLength={8}
+                            autoComplete="new-password"
+                            placeholder="Repeat new password"
+                            value={confirmPasswordInput}
+                            onChange={e => setConfirmPasswordInput(e.target.value)}
+                            className="w-full p-2.5 bg-white rounded-xl border border-slate-300 focus:outline-none focus:border-slate-900 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {passwordChangeError && (
+                        <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                          {passwordChangeError}
+                        </p>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={isUpdatingPassword}
+                        className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl cursor-pointer transition-colors disabled:opacity-60"
+                      >
+                        {isUpdatingPassword ? 'Updating Password...' : 'Update Admin Password'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              ) : (
+                <div className="p-5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <h4 className="font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-slate-700" />
+                        <span>Local Admin Access PIN</span>
+                      </h4>
+                      <p className="text-slate-500 text-xs">
+                        Current 4-digit PIN is used for local offline unlock (connect Supabase for full email + password authentication).
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => setIsChangingPin(!isChangingPin)}
+                      className="self-start sm:self-auto px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-medium cursor-pointer transition-colors"
+                    >
+                      {isChangingPin ? 'Cancel' : 'Change Security PIN'}
+                    </button>
+                  </div>
+
+                  {isChangingPin && (
+                    <form onSubmit={handleSaveNewPin} className="pt-3 border-t border-slate-200 flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        maxLength={4}
+                        required
+                        placeholder="Enter new 4-digit PIN"
+                        value={newPinInput}
+                        onChange={e => setNewPinInput(e.target.value.replace(/\D/g, ''))}
+                        className="p-2 bg-white rounded-xl border border-slate-300 w-full sm:w-44 font-black tracking-widest text-center text-sm"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full sm:w-auto px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl cursor-pointer"
+                      >
+                        Save New PIN
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
 
               {/* Section B: Cloud Database & Realtime Multi-Device Sync */}
               <div className="p-5 rounded-2xl border border-blue-200 bg-blue-50/40 space-y-4 text-xs">
